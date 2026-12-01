@@ -760,7 +760,24 @@ document.querySelector('#preview-option-lines').addEventListener('change', () =>
   control.addEventListener('change', () => applyCoachingPreviewSettings());
 });
 applyCoachingPreviewSettings(false);
-bindPreview('#logo-size', () => { const size=`${document.querySelector('#logo-size').value}px`; document.querySelector('#preview-logo').style.width=size; document.querySelector('#school-preview-logo').style.width=size; document.querySelector('#logo-size-output').textContent = `${document.querySelector('#logo-size').value} px`; });
+function applyLogoSize() {
+  const slider = document.querySelector('#logo-size');
+  if (!slider) return;
+  const size = `${slider.value}px`;
+  ['#preview-logo', '#school-preview-logo'].forEach(selector => {
+    const image = document.querySelector(selector);
+    if (!image) return;
+    image.style.width = size;
+    image.style.height = 'auto';
+    image.style.maxWidth = '90%';
+    image.style.maxHeight = 'none';
+  });
+  document.querySelector('#logo-size-output').textContent = `${slider.value} px`;
+}
+const logoSizeControl = document.querySelector('#logo-size');
+logoSizeControl?.addEventListener('input', applyLogoSize);
+logoSizeControl?.addEventListener('change', () => { applyLogoSize(); if (mode === 'coaching') saveCurrentPaper(); });
+applyLogoSize();
 document.querySelector('#logo-position').addEventListener('change', e => { const image = document.querySelector('#preview-logo'); image.style.marginLeft = e.target.value === 'left' ? '0' : e.target.value === 'right' ? 'auto' : 'auto'; image.style.marginRight = e.target.value === 'right' ? '0' : 'auto'; document.querySelector('#logo-placeholder').style.marginLeft = e.target.value === 'left' ? '0' : e.target.value === 'right' ? 'auto' : 'auto'; document.querySelector('#logo-placeholder').style.marginRight = e.target.value === 'right' ? '0' : 'auto'; document.querySelector('.paper-school-head').style.textAlign = e.target.value; });
 let currentLogoUrl = null;
 function showLogoFile(file) {
@@ -908,6 +925,7 @@ function restoreSavedPaper(paper) {
     const field = document.getElementById(id);
     if (field && field.type !== 'file') field.value = value;
   });
+  applyLogoSize();
   applyCoachingPreviewSettings(false);
   if (mode === 'school') document.querySelector('#school-exam').value = paper.title;
   else {
