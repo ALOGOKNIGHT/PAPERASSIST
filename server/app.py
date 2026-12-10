@@ -142,7 +142,9 @@ NUMBER_OPTION = re.compile(r"^\s*\(([1-4])\)\s*(.*)$")
 INLINE_OPTION = re.compile(r"(?<!\S)(?:\(([A-D])\)|([A-D])[.)])", re.I)
 INLINE_NUMBER_OPTION = re.compile(r"(?<!\S)\(([1-4])\)")
 SOURCE_MARKER = re.compile(r"^\s*(?:FB\d{3,}|HY\d{3,}|[A-Z]{1,4}\d{3,})\s*$", re.I)
-ANSWER_HEADING = re.compile(r"\b(?:answer\s*key|answers?\s*key)\b", re.I)
+# Match an actual standalone answer-key heading. Promotional cover text such as
+# "Answer key at the end" must not stop parsing before the question pages.
+ANSWER_HEADING = re.compile(r"^\s*(?:answer\s*key|answers?\s*key)\s*:?[\s]*$", re.I)
 SECTION_HEADING = re.compile(r"^\s*(?:EXERCISE\s*#?\s*)?(.+?)\s*$", re.I)
 
 
@@ -506,16 +508,20 @@ def extract_answer_key(pages: list[list[dict[str, Any]]]) -> dict[tuple[str, int
     """Read common paired number/answer rows, including the supplied Allen layout."""
     answer_map: dict[tuple[str, int], str] = {}
     in_key = False
-    section = ""
+    section = "PRACTICE"
+    seen_questions = False
     pending_numbers: list[int] | None = None
     for lines in pages:
         for line in lines:
             text = normalized(line["text"])
             if ANSWER_HEADING.search(text):
-                in_key = True
+                if seen_questions:
+                    in_key = True
                 pending_numbers = None
                 continue
             if not in_key:
+                if QUESTION_START.match(text):
+                    seen_questions = True
                 continue
             heading = re.search(r"EXERCISE\s*#?\s*(.+)$", text, re.I)
             if heading:
@@ -524,7 +530,11 @@ def extract_answer_key(pages: list[list[dict[str, Any]]]) -> dict[tuple[str, int
                 continue
             solved_answer = re.match(r"^(\d{1,3})\s*\.\s*\(([1-4])\)", text)
             if solved_answer:
-                answer_map[(section, int(solved_answer.group(1)))] = solved_answer.group(2)
+                answer_map[(section.upper(), int(solved_answer.group(1)))] = solved_answer.group(2)
+                continue
+            single_answer = re.match(r"^(\d{1,3})\s*[.)]\s*([A-D])\s*$", text, re.I)
+            if single_answer:
+                answer_map[(section.upper(), int(single_answer.group(1)))] = single_answer.group(2).upper()
                 continue
             is_question_row = bool(re.match(r"^(?:QUE\.?|QUESTION)\s*", text, re.I))
             is_answer_row = bool(re.match(r"^(?:ANS\.?|ANSWER)\s*", text, re.I))
@@ -668,7 +678,7 @@ def parse_questions(
             text = clean_pdf_text(line["text"])
             if not text:
                 continue
-            if ANSWER_HEADING.search(text):
+            if ANSWER_HEADING.search(text) and (current or questions):
                 finish()
                 # Key material is never appended to question content.
                 break
