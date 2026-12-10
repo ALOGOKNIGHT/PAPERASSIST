@@ -14,29 +14,119 @@ import json
 import urllib.error
 import urllib.request
 import asyncio
+import hmac
+import time
+from pathlib import Path
 from collections import Counter, defaultdict
 from typing import Any
 
 import fitz
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 from PIL import Image
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_PDF_PAGES = 40
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+ENV_FILE = PROJECT_ROOT / ".env"
+if ENV_FILE.is_file():
+    for env_line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+        env_line = env_line.strip()
+        if env_line and not env_line.startswith("#") and "=" in env_line:
+            env_key, _, env_value = env_line.partition("=")
+            os.environ.setdefault(env_key.strip(), env_value.strip().strip('"').strip("'"))
+TEACHER_SESSION_COOKIE = "papercraft_teacher_session"
+TEACHER_SESSION_SECONDS = 8 * 60 * 60
 ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}
+LOCAL_WEB_ORIGINS = ["http://localhost:8000", "http://127.0.0.1:8000", "http://localhost:5500", "http://127.0.0.1:5500"]
+WEB_ORIGINS = LOCAL_WEB_ORIGINS + [origin.strip() for origin in os.environ.get("PAPERCRAFT_WEB_ORIGINS", "").split(",") if origin.strip()]
 
 app = FastAPI(title="PaperCraft extraction service", version="0.1.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:8000", "http://127.0.0.1:8000",
-        "http://localhost:5500", "http://127.0.0.1:5500",
-    ],
-    allow_credentials=False,
+    allow_origins=WEB_ORIGINS,
+    allow_credentials=True,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
+
+
+class TeacherCredentials(BaseModel):
+    email: str
+    password: str
+
+
+def _b64url(value: bytes) -> str:
+    return base64.urlsafe_b64encode(value).decode("ascii").rstrip("=")
+
+
+def _teacher_session_token(email: str, expires_at: int) -> str:
+    secret = os.environ.get("PAPERCRAFT_AUTH_SECRET", "")
+    payload = _b64url(json.dumps({"email": email, "exp": expires_at}, separators=(",", ":")).encode("utf-8"))
+    signature = _b64url(hmac.new(secret.encode("utf-8"), payload.encode("ascii"), "sha256").digest())
+    return f"{payload}.{signature}"
+
+
+def _teacher_email_from_request(request: Request) -> str | None:
+    token = request.cookies.get(TEACHER_SESSION_COOKIE, "")
+    secret = os.environ.get("PAPERCRAFT_AUTH_SECRET", "")
+    expected_email = os.environ.get("PAPERCRAFT_TEACHER_EMAIL", "").strip()
+    if not token or len(secret) < 32 or not expected_email:
+        return None
+    try:
+        payload, signature = token.split(".", 1)
+        expected_signature = _b64url(hmac.new(secret.encode("utf-8"), payload.encode("ascii"), "sha256").digest())
+        if not hmac.compare_digest(signature, expected_signature):
+            return None
+        decoded = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        session = json.loads(decoded.decode("utf-8"))
+        if int(session.get("exp", 0)) <= int(time.time()):
+            return None
+        email = str(session.get("email", ""))
+        if not hmac.compare_digest(email.casefold(), expected_email.casefold()):
+            return None
+        return expected_email
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
+
+
+@app.post("/api/auth/login")
+def teacher_login(credentials: TeacherCredentials, request: Request, response: Response) -> dict[str, Any]:
+    configured_email = os.environ.get("PAPERCRAFT_TEACHER_EMAIL", "").strip()
+    configured_password = os.environ.get("PAPERCRAFT_TEACHER_PASSWORD", "")
+    signing_secret = os.environ.get("PAPERCRAFT_AUTH_SECRET", "")
+    if not configured_email or not configured_password or len(signing_secret) < 32:
+        raise HTTPException(status_code=503, detail="Teacher login is not configured on the backend.")
+    email_matches = hmac.compare_digest(credentials.email.strip().casefold(), configured_email.casefold())
+    password_matches = hmac.compare_digest(credentials.password, configured_password)
+    if not (email_matches and password_matches):
+        raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    expires_at = int(time.time()) + TEACHER_SESSION_SECONDS
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    response.set_cookie(
+        TEACHER_SESSION_COOKIE,
+        _teacher_session_token(configured_email, expires_at),
+        max_age=TEACHER_SESSION_SECONDS,
+        httponly=True,
+        secure=secure,
+        samesite="none" if secure else "lax",
+        path="/",
+    )
+    return {"user": {"email": configured_email, "role": "teacher"}}
+
+
+@app.get("/api/auth/session")
+def teacher_session(request: Request) -> dict[str, Any]:
+    email = _teacher_email_from_request(request)
+    return {"user": {"email": email, "role": "teacher"} if email else None}
+
+
+@app.post("/api/auth/logout")
+def teacher_logout(response: Response) -> Response:
+    response.delete_cookie(TEACHER_SESSION_COOKIE, path="/")
+    response.status_code = 204
+    return response
 
 _pix2text_engine: Any = None
 _pix2text_attempted = False
@@ -752,6 +842,57 @@ def health() -> dict[str, str]:
     else:
         formula_ocr = "not initialized yet"
     return {"status": "ok", "service": "PaperCraft extraction", "formulaOcr": formula_ocr}
+
+
+@app.post("/api/question-bank")
+async def save_shared_questions(request: Request) -> dict[str, int]:
+    if not _teacher_email_from_request(request):
+        raise HTTPException(status_code=401, detail="Teacher sign-in is required to save questions to the shared bank.")
+    supabase_url = os.environ.get("PAPERCRAFT_SUPABASE_URL", "").rstrip("/")
+    service_key = os.environ.get("PAPERCRAFT_SUPABASE_SERVICE_ROLE_KEY", "")
+    if not supabase_url or not service_key:
+        raise HTTPException(status_code=503, detail="Shared question-bank saving is not configured on the backend.")
+    raw = await request.body()
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="The question-bank update exceeds the 25 MB limit.")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        source_rows = payload.get("questions") if isinstance(payload, dict) else None
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="The question-bank update is not valid JSON.") from exc
+    if not isinstance(source_rows, list) or not 1 <= len(source_rows) <= 500:
+        raise HTTPException(status_code=400, detail="Send between 1 and 500 questions per update.")
+    rows = []
+    for row in source_rows:
+        if not isinstance(row, dict) or not isinstance(row.get("question"), dict):
+            raise HTTPException(status_code=400, detail="Each question must include its question record.")
+        if not all(isinstance(row.get(key), str) and row[key].strip() for key in ("id", "exam", "subject", "chapter")):
+            raise HTTPException(status_code=400, detail="Each question needs an ID, exam, subject, and chapter.")
+        rows.append({key: row[key] for key in ("id", "exam", "subject", "chapter")} | {"question": row["question"]})
+
+    def write_rows() -> None:
+        url = f"{supabase_url}/rest/v1/shared_questions?on_conflict=id"
+        body = json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        outbound = urllib.request.Request(
+            url, data=body,
+            headers={
+                "apikey": service_key,
+                "Authorization": f"Bearer {service_key}",
+                "Content-Type": "application/json",
+                "Prefer": "resolution=merge-duplicates,return=minimal",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(outbound, timeout=30) as result:
+            if result.status not in (200, 201, 204):
+                raise RuntimeError("Supabase rejected the question-bank update.")
+
+    try:
+        await asyncio.to_thread(write_rows)
+    except (OSError, urllib.error.URLError, RuntimeError) as exc:
+        logger.warning("Shared question-bank write failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="The shared question bank could not be updated. Check the backend configuration.") from exc
+    return {"saved": len(rows)}
 
 
 @app.post("/api/extract")

@@ -14,7 +14,7 @@ create index if not exists shared_questions_filter_idx
 alter table public.shared_questions enable row level security;
 
 grant select on public.shared_questions to anon, authenticated;
-grant insert, update, delete on public.shared_questions to authenticated;
+revoke insert, update, delete on public.shared_questions from anon, authenticated;
 
 drop policy if exists "Anyone can read the public question bank" on public.shared_questions;
 create policy "Anyone can read the public question bank"
@@ -22,25 +22,5 @@ create policy "Anyone can read the public question bank"
   using (true);
 
 drop policy if exists "Teacher accounts can add questions" on public.shared_questions;
-create policy "Teacher accounts can add questions"
-  on public.shared_questions for insert to authenticated
-  with check (
-    coalesce(auth.jwt() -> 'app_metadata' ->> 'papercraft_role', auth.jwt() -> 'app_metadata' ->> 'role') = 'teacher'
-  );
-
 drop policy if exists "Teacher accounts can update questions" on public.shared_questions;
-create policy "Teacher accounts can update questions"
-  on public.shared_questions for update to authenticated
-  using (
-    coalesce(auth.jwt() -> 'app_metadata' ->> 'papercraft_role', auth.jwt() -> 'app_metadata' ->> 'role') = 'teacher'
-  )
-  with check (
-    coalesce(auth.jwt() -> 'app_metadata' ->> 'papercraft_role', auth.jwt() -> 'app_metadata' ->> 'role') = 'teacher'
-  );
-
 drop policy if exists "Teacher accounts can remove questions" on public.shared_questions;
-create policy "Teacher accounts can remove questions"
-  on public.shared_questions for delete to authenticated
-  using (
-    coalesce(auth.jwt() -> 'app_metadata' ->> 'papercraft_role', auth.jwt() -> 'app_metadata' ->> 'role') = 'teacher'
-  );

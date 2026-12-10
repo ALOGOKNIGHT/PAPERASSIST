@@ -76,7 +76,7 @@
       <section class="student-mock hidden" id="student-mock" aria-live="polite"></section>
     </main>
   </div>
-  <div class="auth-overlay hidden" id="auth-overlay" role="dialog" aria-modal="true" aria-labelledby="auth-title"><form class="auth-card" id="auth-form"><button class="auth-close" type="button" aria-label="Close">×</button><a class="brand auth-brand" href="#home"><span class="brand-mark">P</span><span>papercraft<span class="brand-dot">.</span></span></a><span class="auth-eyebrow">TEACHER WORKSPACE</span><h2 id="auth-title">Teacher sign in</h2><p id="auth-description">Sign in with the educator account enabled by the administrator.</p><label>Email address<input type="email" id="auth-email" placeholder="teacher@institute.edu" required autocomplete="username"/></label><label>Password<input type="password" id="auth-password" placeholder="Enter your password" required autocomplete="current-password" minlength="8"/></label><button class="auth-submit" id="auth-submit" type="submit">Sign in <span>→</span></button><div class="auth-notice" id="auth-message" role="status" aria-live="polite">Only the administrator-enabled teacher account can enter this workspace.</div><div class="auth-switch hidden"><span id="auth-switch-prompt"></span><button type="button" id="auth-switch"></button></div></form></div>
+  <div class="auth-overlay hidden" id="auth-overlay" role="dialog" aria-modal="true" aria-labelledby="auth-title"><form class="auth-card" id="auth-form"><button class="auth-close" type="button" aria-label="Close">×</button><a class="brand auth-brand" href="#home"><span class="brand-mark">P</span><span>papercraft<span class="brand-dot">.</span></span></a><span class="auth-eyebrow">TEACHER WORKSPACE</span><h2 id="auth-title">Teacher sign in</h2><p id="auth-description">Use the teacher credentials configured on the backend.</p><label>Email address<input type="email" id="auth-email" placeholder="teacher@institute.edu" required autocomplete="username"/></label><label>Password<input type="password" id="auth-password" placeholder="Enter your password" required autocomplete="current-password"/></label><button class="auth-submit" id="auth-submit" type="submit">Sign in <span>→</span></button><div class="auth-notice" id="auth-message" role="status" aria-live="polite">Teacher credentials are checked by the PaperCraft backend.</div></form></div>
   <div class="app-shell hidden" id="studio-view">
     <aside class="sidebar" id="studio-sidebar" aria-label="Main navigation">
       <a class="brand" href="#home"><span class="brand-mark">P</span><span>papercraft<span class="brand-dot">.</span></span></a>
@@ -286,6 +286,7 @@ Draw neat diagrams wherever necessary.</textarea></label><button type="button" i
     </section>
   </div>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="data/app-config.js"></script>
   <script src="data/supabase-config.js"></script>
   <script src="data/question-bank.js"></script>
   <script src="app.js"></script>

@@ -75,7 +75,6 @@ const authOverlay = document.querySelector('#auth-overlay');
 const authForm = document.querySelector('#auth-form');
 const authMessage = document.querySelector('#auth-message');
 const authSubmit = document.querySelector('#auth-submit');
-let authMode = 'login';
 let mode = 'coaching';
 let activeWorkflowTab = 'details';
 let activeSchoolStep = 'details';
@@ -84,6 +83,7 @@ const supabaseReady = Boolean(supabaseConfig.url && supabaseConfig.publishableKe
 const supabaseClient = supabaseReady
   ? window.supabase.createClient(supabaseConfig.url, supabaseConfig.publishableKey)
   : null;
+const paperCraftApiBase = String(window.PAPERCRAFT_API_BASE || 'http://127.0.0.1:8001').replace(/\/$/, '');
 
 function setAuthMessage(message, state = 'info') {
   if (!authMessage) return;
@@ -100,7 +100,7 @@ let studentMockTimer = null;
 let studentMockSeconds = 0;
 
 function isTeacherAccount(user) {
-  return user?.app_metadata?.papercraft_role === 'teacher' || user?.app_metadata?.role === 'teacher';
+  return user?.role === 'teacher';
 }
 
 function renderSignedInUser(user) {
@@ -133,9 +133,9 @@ function navigateView() {
   const appRoutes = ['studio', 'bank', 'drafts', 'coaching', 'school'];
   const inApp = appRoutes.includes(route);
   if (inApp && !isTeacherAccount(currentUser)) {
-    // Do not erase a deep link while Supabase is still restoring the saved
+    // Do not erase a deep link while the backend is still restoring the saved
     // session. This is especially visible on slower mobile connections.
-    if (supabaseClient && !authSessionResolved) return;
+    if (!authSessionResolved) return;
     location.hash = 'home';
     showAuth('login');
     if (currentUser) setAuthMessage('This account is not enabled for the teacher workspace.', 'error');
@@ -240,20 +240,18 @@ function navigateView() {
 window.addEventListener('hashchange', navigateView);
 queueMicrotask(navigateView);
 
-function showAuth(nextMode) {
-  authMode = 'login';
+function showAuth() {
   document.querySelector('#auth-title').textContent = 'Teacher sign in';
-  document.querySelector('#auth-description').textContent = 'Sign in with the educator account enabled by the administrator.';
+  document.querySelector('#auth-description').textContent = 'Use the teacher credentials configured on the backend.';
   document.querySelector('#auth-submit').innerHTML = 'Sign in <span>→</span>';
   document.querySelector('#auth-password').autocomplete = 'current-password';
   document.querySelector('#auth-password').value = '';
-  setAuthMessage(supabaseReady ? '' : 'Supabase is not configured yet. Add your project URL and publishable key to data/supabase-config.js.', supabaseReady ? 'info' : 'error');
+  setAuthMessage('Teacher credentials are checked by the PaperCraft backend.', 'info');
   authOverlay.classList.remove('hidden');
   document.body.classList.add('auth-open');
   document.querySelector('#auth-email').focus();
 }
-document.querySelectorAll('[data-auth]').forEach(button => button.addEventListener('click', () => showAuth(button.dataset.auth)));
-document.querySelector('#auth-switch').addEventListener('click', () => showAuth(authMode === 'signup' ? 'login' : 'signup'));
+document.querySelectorAll('[data-auth]').forEach(button => button.addEventListener('click', showAuth));
 function closeAuth() {
   authOverlay.classList.add('hidden');
   document.body.classList.remove('auth-open');
@@ -263,10 +261,6 @@ authOverlay.addEventListener('click', event => { if (event.target === authOverla
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && !authOverlay.classList.contains('hidden')) closeAuth(); });
 authForm.addEventListener('submit', async event => {
   event.preventDefault();
-  if (!supabaseClient) {
-    setAuthMessage('Supabase is not configured yet. Add your project URL and publishable key to data/supabase-config.js.', 'error');
-    return;
-  }
   const email = document.querySelector('#auth-email').value.trim();
   const password = document.querySelector('#auth-password').value;
   let originalLabel = authSubmit.innerHTML;
@@ -275,19 +269,20 @@ authForm.addEventListener('submit', async event => {
   authForm.setAttribute('aria-busy', 'true');
   setAuthMessage('', 'info');
   try {
-    const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
-    if (error) throw error;
-    if (!isTeacherAccount(data.user)) {
-      await supabaseClient.auth.signOut();
-      renderSignedInUser(null);
-      setAuthMessage('This account is not enabled for the teacher workspace. Contact the administrator.', 'error');
-      return;
-    }
-    renderSignedInUser(data.user);
+    const response = await fetch(`${paperCraftApiBase}/api/auth/login`, {
+      method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({email, password}),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.detail || 'Teacher sign-in failed.');
+    renderSignedInUser(result.user);
     closeAuth();
     location.hash = 'studio';
   } catch (error) {
-    setAuthMessage(error.message || 'Authentication failed. Please try again.', 'error');
+    const unavailable = error instanceof TypeError;
+    setAuthMessage(unavailable
+      ? 'Could not reach the teacher backend. Start the local service or check the configured API address.'
+      : error.message || 'Teacher sign-in failed. Please try again.', 'error');
   } finally {
     authSubmit.disabled = false;
     authSubmit.innerHTML = originalLabel;
@@ -295,30 +290,20 @@ authForm.addEventListener('submit', async event => {
   }
 });
 document.querySelector('#logout-button')?.addEventListener('click', async () => {
-  if (!supabaseClient) return;
-  const { error } = await supabaseClient.auth.signOut();
-  if (error) toast(error.message);
-  else {
+  try {
+    await fetch(`${paperCraftApiBase}/api/auth/logout`, {method: 'POST', credentials: 'include'});
+  } catch (_) {
+    // Clear the local UI even when the backend is offline; the cookie expires on its own.
+  } finally {
+    renderSignedInUser(null);
     toast('You have signed out.');
     location.hash = 'home';
   }
 });
-if (supabaseClient) {
-  supabaseClient.auth.getSession().then(({ data, error }) => {
-    authSessionResolved = true;
-    if (error) setAuthMessage(error.message, 'error');
-    renderSignedInUser(data?.session?.user || null);
-    navigateView();
-  });
-  supabaseClient.auth.onAuthStateChange((_event, session) => {
-    authSessionResolved = true;
-    renderSignedInUser(session?.user || null);
-    navigateView();
-  });
-} else {
-  authSessionResolved = true;
-  renderSignedInUser(null);
-}
+fetch(`${paperCraftApiBase}/api/auth/session`, {credentials: 'include'})
+  .then(async response => response.ok ? (await response.json()).user : null)
+  .catch(() => null)
+  .then(user => { authSessionResolved = true; renderSignedInUser(user); navigateView(); });
 
 document.querySelectorAll('a[href="#studio"], a[href="#coaching"], a[href="#school"]').forEach(link => {
   link.addEventListener('click', event => {
@@ -1741,7 +1726,7 @@ async function refreshOllamaModels() {
   if (!ollamaModelSelect || !ollamaStatus) return;
   ollamaModelSelect.innerHTML = '<option value="">OCR only (no Ollama model)</option>';
   try {
-    const response = await fetch('http://127.0.0.1:8001/api/ollama/models');
+    const response = await fetch(`${paperCraftApiBase}/api/ollama/models`, {credentials: 'include'});
     const result = await response.json();
     if (!response.ok) throw new Error(result.detail || 'Could not check Ollama.');
     if (!result.available) {
@@ -1776,7 +1761,7 @@ function openPdfImporter() {
   pdfImportModal?.classList.remove('hidden');
   document.querySelector('#extract-file')?.focus();
   refreshOllamaModels();
-  fetch('http://127.0.0.1:8001/health')
+  fetch(`${paperCraftApiBase}/health`, {credentials: 'include'})
     .then(response => { if (!response.ok) throw new Error('service offline'); return response.json(); })
     .then(() => setExtractionStatus('Local extraction service is ready. Choose a PDF or page image to begin.', 'success'))
     .catch(() => setExtractionStatus('Local service required at http://127.0.0.1:8001. Start it using README_PDF_IMPORT.md. Scans require local Tesseract OCR.', 'info'));
@@ -1918,7 +1903,7 @@ document.querySelector('#extract-start')?.addEventListener('click', async event 
   body.append('chapter', document.querySelector('#extract-chapter').value.trim() || 'Unsorted questions');
   if (ollamaModelSelect?.value) body.append('ollama_model', ollamaModelSelect.value);
   try {
-    const response = await fetch('http://127.0.0.1:8001/api/extract', { method: 'POST', body });
+    const response = await fetch(`${paperCraftApiBase}/api/extract`, { method: 'POST', body, credentials: 'include' });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.detail || `Extraction service returned ${response.status}.`);
     currentExtraction = result;
@@ -2042,10 +2027,18 @@ document.querySelector('#extract-add-selected')?.addEventListener('click', async
     setExtractionStatus('Added for this session, but browser storage is full. Download the JSON backup before closing this tab.', 'error');
   }
   let syncMessage = '';
-  if (toShare.length && supabaseClient && isTeacherAccount(currentUser)) {
-    const { error } = await supabaseClient.from('shared_questions').upsert(toShare, {onConflict: 'id'});
-    if (error) {
-      console.error('Questions were saved locally but could not sync to the shared bank.', error);
+  if (toShare.length && isTeacherAccount(currentUser)) {
+    let syncError = null;
+    try {
+      const response = await fetch(`${paperCraftApiBase}/api/question-bank`, {
+        method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({questions: toShare}),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) syncError = new Error(result.detail || 'Backend could not sync the shared question bank.');
+    } catch (error) { syncError = error; }
+    if (syncError) {
+      console.error('Questions were saved locally but could not sync to the shared bank.', syncError);
       syncMessage = ' Shared-bank sync needs setup; the questions are saved in this browser only.';
     } else {
       sharedQuestionBankLoaded = false;

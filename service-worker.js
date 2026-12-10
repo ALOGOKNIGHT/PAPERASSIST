@@ -1,6 +1,6 @@
 const CACHE_PREFIX = 'papercraft-';
-const SHELL_CACHE = `${CACHE_PREFIX}shell-v2`;
-const RUNTIME_CACHE = `${CACHE_PREFIX}runtime-v2`;
+const SHELL_CACHE = `${CACHE_PREFIX}shell-v3`;
+const RUNTIME_CACHE = `${CACHE_PREFIX}runtime-v3`;
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -8,6 +8,7 @@ const APP_SHELL = [
   '/app.js',
   '/manifest.webmanifest',
   '/data/supabase-config.js',
+  '/data/app-config.js',
   '/data/question-bank.js',
   '/icons/papercraft-192.png',
   '/icons/papercraft-512.png',
