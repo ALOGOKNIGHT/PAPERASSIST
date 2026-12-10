@@ -66,8 +66,11 @@ try {
 let questions = [...importedQuestions, ...savedCustomQuestions, ...savedPdfQuestions].map(question => editedBankQuestions[question.id] ? { ...question, ...editedBankQuestions[question.id] } : question);
 const loadedQuestionBanks = new Set();
 const questionBankLoads = new Map();
+let sharedQuestionBankLoaded = false;
+let sharedQuestionBankPromise = null;
 const homePage = document.querySelector('#home-page');
 const studioView = document.querySelector('#studio-view');
+const studentView = document.querySelector('#student-view');
 const authOverlay = document.querySelector('#auth-overlay');
 const authForm = document.querySelector('#auth-form');
 const authMessage = document.querySelector('#auth-message');
@@ -91,6 +94,14 @@ function setAuthMessage(message, state = 'info') {
 
 let currentUser = null;
 let authSessionResolved = false;
+let studentSelectedChapter = 'All chapters';
+let studentMockIds = new Set();
+let studentMockTimer = null;
+let studentMockSeconds = 0;
+
+function isTeacherAccount(user) {
+  return user?.app_metadata?.papercraft_role === 'teacher' || user?.app_metadata?.role === 'teacher';
+}
 
 function renderSignedInUser(user) {
   currentUser = user;
@@ -107,14 +118,27 @@ function renderSignedInUser(user) {
 
 function navigateView() {
   const route = location.hash.slice(1) || 'home';
+  if (route === 'student') {
+    homePage.classList.add('hidden');
+    studioView.classList.add('hidden');
+    studentView?.classList.remove('hidden');
+    document.body.classList.add('student-experience');
+    renderStudentBank();
+    loadSharedQuestionBank().then(() => { if (location.hash === '#student') renderStudentBank(); }).catch(() => {});
+    window.scrollTo(0, 0);
+    return;
+  }
+  studentView?.classList.add('hidden');
+  document.body.classList.remove('student-experience');
   const appRoutes = ['studio', 'bank', 'drafts', 'coaching', 'school'];
   const inApp = appRoutes.includes(route);
-  if (inApp && !currentUser) {
+  if (inApp && !isTeacherAccount(currentUser)) {
     // Do not erase a deep link while Supabase is still restoring the saved
     // session. This is especially visible on slower mobile connections.
     if (supabaseClient && !authSessionResolved) return;
     location.hash = 'home';
     showAuth('login');
+    if (currentUser) setAuthMessage('This account is not enabled for the teacher workspace.', 'error');
     return;
   }
   homePage.classList.toggle('hidden', inApp);
@@ -210,20 +234,18 @@ function navigateView() {
   document.querySelector('.nav-item[href="#drafts"]')?.classList.toggle('active', isPapers);
   document.querySelector('.breadcrumb strong').textContent = isPapers ? 'My papers' : isDashboard ? 'Paper studio' : isBank ? 'Question bank' : isWorkflow && mode === 'coaching' && activeWorkflowTab === 'questions' ? 'Add questions' : 'Paper studio';
   if (isBank || (route === 'coaching' && activeWorkflowTab === 'questions')) render();
+  if (isBank) loadSharedQuestionBank().then(() => { if (location.hash === '#bank') render(); }).catch(() => {});
   window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', navigateView);
-navigateView();
+queueMicrotask(navigateView);
 
 function showAuth(nextMode) {
-  authMode = nextMode;
-  const signup = authMode === 'signup';
-  document.querySelector('#auth-title').textContent = signup ? 'Create your account' : 'Welcome back';
-  document.querySelector('#auth-description').textContent = signup ? 'Get your educator workspace ready.' : 'Log in to continue creating exam papers.';
-  document.querySelector('#auth-submit').innerHTML = `${signup ? 'Sign up' : 'Log in'} <span>→</span>`;
-  document.querySelector('#auth-password').autocomplete = signup ? 'new-password' : 'current-password';
-  document.querySelector('#auth-switch-prompt').textContent = signup ? 'Already have an account?' : 'New to PaperCraft?';
-  document.querySelector('#auth-switch').textContent = signup ? 'Log in' : 'Create an account';
+  authMode = 'login';
+  document.querySelector('#auth-title').textContent = 'Teacher sign in';
+  document.querySelector('#auth-description').textContent = 'Sign in with the educator account enabled by the administrator.';
+  document.querySelector('#auth-submit').innerHTML = 'Sign in <span>→</span>';
+  document.querySelector('#auth-password').autocomplete = 'current-password';
   document.querySelector('#auth-password').value = '';
   setAuthMessage(supabaseReady ? '' : 'Supabase is not configured yet. Add your project URL and publishable key to data/supabase-config.js.', supabaseReady ? 'info' : 'error');
   authOverlay.classList.remove('hidden');
@@ -253,28 +275,17 @@ authForm.addEventListener('submit', async event => {
   authForm.setAttribute('aria-busy', 'true');
   setAuthMessage('', 'info');
   try {
-    if (authMode === 'signup') {
-      const { data, error } = await supabaseClient.auth.signUp({ email, password });
-      if (error) throw error;
-      if (data.session) {
-        setAuthMessage('Your account is ready. Opening your workspace…', 'success');
-        renderSignedInUser(data.user);
-        closeAuth();
-        location.hash = 'studio';
-      } else {
-        setAuthMessage('Account created. Check your inbox for the confirmation link, then log in.', 'success');
-        authMode = 'login';
-        document.querySelector('#auth-title').textContent = 'Check your email';
-        document.querySelector('#auth-description').textContent = 'Confirm your email address, then come back to log in.';
-        originalLabel = 'Log in <span>→</span>';
-      }
-    } else {
-      const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
-      if (error) throw error;
-      renderSignedInUser(data.user);
-      closeAuth();
-      location.hash = 'studio';
+    const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+    if (error) throw error;
+    if (!isTeacherAccount(data.user)) {
+      await supabaseClient.auth.signOut();
+      renderSignedInUser(null);
+      setAuthMessage('This account is not enabled for the teacher workspace. Contact the administrator.', 'error');
+      return;
     }
+    renderSignedInUser(data.user);
+    closeAuth();
+    location.hash = 'studio';
   } catch (error) {
     setAuthMessage(error.message || 'Authentication failed. Please try again.', 'error');
   } finally {
@@ -311,7 +322,7 @@ if (supabaseClient) {
 
 document.querySelectorAll('a[href="#studio"], a[href="#coaching"], a[href="#school"]').forEach(link => {
   link.addEventListener('click', event => {
-    if (!currentUser) {
+    if (!isTeacherAccount(currentUser)) {
       event.preventDefault();
       showAuth('login');
     }
@@ -430,6 +441,185 @@ function ensureQuestionBanksForIds(ids) {
     return ensureQuestionBankLoaded(key.slice(0, separator), key.slice(separator + 1));
   }));
 }
+
+function loadSharedQuestionBank() {
+  if (sharedQuestionBankLoaded || !supabaseClient) return Promise.resolve();
+  if (sharedQuestionBankPromise) return sharedQuestionBankPromise;
+  sharedQuestionBankPromise = (async () => {
+    let offset = 0;
+    const pageSize = 500;
+    while (true) {
+      const { data, error } = await supabaseClient.from('shared_questions')
+        .select('id,question').order('id').range(offset, offset + pageSize - 1);
+      if (error) throw error;
+      for (const row of data || []) {
+        if (!row.question || typeof row.question !== 'object') continue;
+        const index = questions.findIndex(question => question.id === row.id);
+        if (index >= 0) questions[index] = {...questions[index], ...row.question, id: row.id};
+        else questions.push({...row.question, id: row.id});
+      }
+      if (!data || data.length < pageSize) break;
+      offset += pageSize;
+    }
+    sharedQuestionBankLoaded = true;
+    refreshBankFilters();
+  })().finally(() => { sharedQuestionBankPromise = null; });
+  return sharedQuestionBankPromise;
+}
+
+let studentShowAll = false;
+let studentTestQuestions = [];
+let studentTestAnswers = {};
+let studentTestSubmitted = false;
+let studentTestStarted = false;
+
+function updateStudentSubjects() {
+  const exam = document.querySelector('#student-exam')?.value || 'JEE Main';
+  const subjectSelect = document.querySelector('#student-subject');
+  if (!subjectSelect) return;
+  const subjects = exam === 'NEET' ? ['Physics', 'Chemistry', 'Biology'] : ['Physics', 'Chemistry', 'Mathematics'];
+  const previous = subjectSelect.value;
+  subjectSelect.innerHTML = subjects.map(subject => `<option>${subject}</option>`).join('');
+  subjectSelect.value = subjects.includes(previous) ? previous : subjects[0];
+}
+
+function renderStudentBank() {
+  const host = document.querySelector('#student-questions');
+  if (!host) return;
+  updateStudentSubjects();
+  const exam = document.querySelector('#student-exam')?.value || 'JEE Main';
+  const subject = document.querySelector('#student-subject')?.value || 'Physics';
+  const bankKey = `${exam}|${subject}`;
+  document.querySelector('#student-bank-title').textContent = `${exam} · ${subject}`;
+  document.querySelector('#student-selected-count').textContent = studentMockIds.size;
+  const createButton = document.querySelector('#student-create-test');
+  if (createButton) createButton.disabled = studentMockIds.size === 0;
+  if (!loadedQuestionBanks.has(bankKey)) {
+    host.innerHTML = '<div class="student-empty"><span class="student-loading-mark">↻</span><strong>Opening the question bank…</strong><span>Large subject banks load when you choose them.</span></div>';
+    document.querySelector('#student-question-count').textContent = 'Loading';
+    ensureQuestionBankLoaded(exam, subject).then(() => {
+      if (location.hash === '#student') renderStudentBank();
+    }).catch(() => {
+      host.innerHTML = '<div class="student-empty"><strong>Could not load these questions.</strong><span>Check your connection and try again.</span></div>';
+      document.querySelector('#student-question-count').textContent = 'Unavailable';
+    });
+    return;
+  }
+
+  const query = (document.querySelector('#student-search')?.value || '').trim().toLocaleLowerCase();
+  const questionsForSubject = questions.filter(question => question.exam === exam && question.subject === subject && !deletedQuestionIds.includes(question.id));
+  const chapters = [...new Set(questionsForSubject.map(question => question.chapter).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const chapterHost = document.querySelector('#student-chapters');
+  chapterHost.innerHTML = chapters.map(chapter => `<button type="button" class="student-chapter-chip ${studentSelectedChapter === chapter ? 'active' : ''}" data-student-chapter="${escapeHTML(chapter)}">${escapeHTML(chapter)}</button>`).join('');
+  const chapterButtons = [...document.querySelectorAll('[data-student-chapter]')];
+  chapterButtons.forEach(button => {
+    button.classList.toggle('active', button.dataset.studentChapter === studentSelectedChapter);
+    button.onclick = () => { studentSelectedChapter = button.dataset.studentChapter; studentShowAll = false; renderStudentBank(); };
+  });
+  const matching = questionsForSubject.filter(question =>
+    (studentSelectedChapter === 'All chapters' || question.chapter === studentSelectedChapter) &&
+    (!query || `${question.text} ${question.chapter} ${question.paper} ${question.year}`.toLocaleLowerCase().includes(query))
+  );
+  const visible = studentShowAll ? matching : matching.slice(0, 12);
+  document.querySelector('#student-question-count').textContent = `${matching.length} questions`;
+  host.innerHTML = visible.length ? visible.map((question, index) => `
+    <article class="student-question-card">
+      <div class="student-question-card-top"><span>${String(index + 1).padStart(2, '0')}</span><div><b>${escapeHTML(question.chapter || subject)}</b><small>${escapeHTML(question.paper || exam)}${question.year && question.year !== 'Demo' ? ` · ${escapeHTML(question.year)}` : ''}</small></div><button type="button" class="student-add-question ${studentMockIds.has(question.id) ? 'is-added' : ''}" data-student-add="${escapeHTML(question.id)}" aria-label="${studentMockIds.has(question.id) ? 'Remove from mock test' : 'Add to mock test'}">${studentMockIds.has(question.id) ? '✓ Added' : '+ Add'}</button></div>
+      <div class="student-question-prompt">${question.questionHtml || escapeHTML(question.text || '')}</div>
+      ${(question.imageUrls || []).map(url => `<img class="student-question-image" src="${escapeHTML(url)}" alt="Question diagram" loading="lazy"/>`).join('')}
+      ${(question.options || []).length ? `<div class="student-question-options">${question.options.map(option => `<div><b>${escapeHTML(option.label || '')}</b><span>${option.html || escapeHTML(option.text || '')}</span></div>`).join('')}</div>` : '<div class="student-written-answer">Written response question</div>'}
+      <div class="student-question-meta"><span>${escapeHTML(question.level || 'Practice')}</span><span>${escapeHTML(question.type || 'PYQ')}</span></div>
+    </article>`).join('') : '<div class="student-empty"><strong>No questions match these filters.</strong><span>Try another chapter or search term.</span></div>';
+  const moreButton = document.querySelector('#student-more-questions');
+  moreButton?.classList.toggle('hidden', studentShowAll || matching.length <= 12);
+  if (moreButton) moreButton.textContent = `Show all ${matching.length} questions`;
+  typesetQuestionMath(host);
+  host.querySelectorAll('[data-student-add]').forEach(button => button.addEventListener('click', () => {
+    const id = button.dataset.studentAdd;
+    if (studentMockIds.has(id)) studentMockIds.delete(id); else studentMockIds.add(id);
+    renderStudentBank();
+  }));
+}
+
+function renderStudentTest() {
+  const host = document.querySelector('#student-mock');
+  if (!host) return;
+  host.classList.remove('hidden');
+  const duration = Number(document.querySelector('#student-duration')?.value || 60);
+  const selectedQuestions = studentTestQuestions;
+  host.innerHTML = `<div class="student-mock-head"><div><span class="student-kicker">MOCK TEST</span><h2>${escapeHTML(document.querySelector('#student-exam').value)} · ${escapeHTML(document.querySelector('#student-subject').value)}</h2><p>${selectedQuestions.length} questions · ${duration} minutes</p></div><div class="student-test-clock" id="student-test-clock">${studentTestStarted ? formatStudentTime(studentMockSeconds) : `${duration}:00`}</div></div>
+    <div class="student-test-questions">${selectedQuestions.map((question, index) => `<article class="student-test-question"><div class="student-test-q-number">Question ${index + 1}</div><div class="student-question-prompt">${question.questionHtml || escapeHTML(question.text || '')}</div>${(question.imageUrls || []).map(url => `<img class="student-question-image" src="${escapeHTML(url)}" alt="Question diagram"/>`).join('')}${(question.options || []).length ? `<div class="student-test-choices">${question.options.map(option => `<label><input type="radio" name="student-answer-${index}" value="${escapeHTML(option.label || '')}" ${studentTestAnswers[index] === option.label ? 'checked' : ''} ${studentTestSubmitted ? 'disabled' : ''}/><span><b>${escapeHTML(option.label || '')}.</b> ${option.html || escapeHTML(option.text || '')}</span></label>`).join('')}</div>` : `<textarea data-student-written="${index}" placeholder="Write your answer" ${studentTestSubmitted ? 'disabled' : ''}>${escapeHTML(studentTestAnswers[index] || '')}</textarea>`}</article>`).join('')}</div>
+    <div class="student-test-actions">${studentTestSubmitted ? `<div class="student-score"><strong>${studentTestScore().graded ? `${studentTestScore().correct} / ${studentTestScore().graded}` : 'Submitted'}</strong><span>${studentTestScore().graded ? 'correct answers' : 'Answer key unavailable for scoring'}</span></div>` : `${studentTestStarted ? '<span class="student-test-running">Test in progress</span>' : '<button type="button" class="student-start-test" id="student-start-test">Start timed test</button>'}<button type="button" class="student-submit-test" id="student-submit-test">Submit test</button>`}<button type="button" class="student-back-bank" id="student-back-bank">Back to question bank</button></div>`;
+  typesetQuestionMath(host);
+  host.querySelectorAll('input[type="radio"]').forEach(input => input.addEventListener('change', () => {
+    const match = input.name.match(/student-answer-(\d+)/);
+    if (match) studentTestAnswers[Number(match[1])] = input.value;
+  }));
+  host.querySelectorAll('[data-student-written]').forEach(input => input.addEventListener('input', () => { studentTestAnswers[Number(input.dataset.studentWritten)] = input.value; }));
+  document.querySelector('#student-start-test')?.addEventListener('click', startStudentTestTimer);
+  document.querySelector('#student-submit-test')?.addEventListener('click', submitStudentTest);
+  document.querySelector('#student-back-bank')?.addEventListener('click', () => host.classList.add('hidden'));
+}
+
+function formatStudentTime(seconds) {
+  const mins = Math.floor(seconds / 60).toString().padStart(2, '0');
+  const secs = (seconds % 60).toString().padStart(2, '0');
+  return `${mins}:${secs}`;
+}
+
+function studentTestScore() {
+  let correct = 0;
+  let graded = 0;
+  studentTestQuestions.forEach((question, index) => {
+    const answer = String(question.answer_key || question.answer || '').trim().toUpperCase();
+    if (!answer) return;
+    graded += 1;
+    const chosen = String(studentTestAnswers[index] || '').trim().toUpperCase();
+    const correctOption = (question.options || []).find(option => String(option.label || '').toUpperCase() === answer || String(option.text || '').trim().toUpperCase() === answer);
+    if (chosen && (chosen === answer || (correctOption && chosen === String(correctOption.label).toUpperCase()))) correct += 1;
+  });
+  return {correct, graded};
+}
+
+function startStudentTestTimer() {
+  studentTestStarted = true;
+  studentMockSeconds = Number(document.querySelector('#student-duration')?.value || 60) * 60;
+  renderStudentTest();
+  studentMockTimer = window.setInterval(() => {
+    studentMockSeconds = Math.max(0, studentMockSeconds - 1);
+    const clock = document.querySelector('#student-test-clock');
+    if (clock) clock.textContent = formatStudentTime(studentMockSeconds);
+    if (studentMockSeconds === 0) submitStudentTest();
+  }, 1000);
+}
+
+function submitStudentTest() {
+  if (studentTestSubmitted) return;
+  studentTestSubmitted = true;
+  if (studentMockTimer) window.clearInterval(studentMockTimer);
+  studentMockTimer = null;
+  renderStudentTest();
+}
+
+function createStudentMockTest() {
+  const selectedQuestions = [...studentMockIds].map(id => questions.find(question => question.id === id)).filter(Boolean);
+  if (!selectedQuestions.length) return;
+  studentTestQuestions = selectedQuestions;
+  studentTestAnswers = {};
+  studentTestSubmitted = false;
+  studentTestStarted = false;
+  studentMockSeconds = Number(document.querySelector('#student-duration')?.value || 60) * 60;
+  const host = document.querySelector('#student-mock');
+  renderStudentTest();
+  host?.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+
+document.querySelector('#student-exam')?.addEventListener('change', () => { studentSelectedChapter = 'All chapters'; studentShowAll = false; studentMockIds.clear(); renderStudentBank(); });
+document.querySelector('#student-subject')?.addEventListener('change', () => { studentSelectedChapter = 'All chapters'; studentShowAll = false; studentMockIds.clear(); renderStudentBank(); });
+document.querySelector('#student-search')?.addEventListener('input', () => { studentShowAll = false; renderStudentBank(); });
+document.querySelector('#student-more-questions')?.addEventListener('click', () => { studentShowAll = true; renderStudentBank(); });
+document.querySelector('#student-create-test')?.addEventListener('click', createStudentMockTest);
+document.querySelector('#student-clear-test')?.addEventListener('click', () => { studentMockIds.clear(); renderStudentBank(); });
 
 function getMatchingQuestions(includeLevel = true) {
   const subject = document.querySelector('#subject-select')?.value || 'Physics';
@@ -1532,6 +1722,8 @@ customForm?.addEventListener('submit', event => {
 const pdfImportModal = document.querySelector('#pdf-import-modal');
 const extractFileInput = document.querySelector('#extract-file');
 const extractStatus = document.querySelector('#extract-status');
+const ollamaModelSelect = document.querySelector('#extract-ollama-model');
+const ollamaStatus = document.querySelector('#ollama-status');
 const extractReviewList = document.querySelector('#extract-review-list');
 let currentExtraction = null;
 let extractionPreviewUrls = new Map();
@@ -1545,6 +1737,34 @@ function setExtractionStatus(message, state = 'info') {
   extractStatus.dataset.state = state;
 }
 
+async function refreshOllamaModels() {
+  if (!ollamaModelSelect || !ollamaStatus) return;
+  ollamaModelSelect.innerHTML = '<option value="">OCR only (no Ollama model)</option>';
+  try {
+    const response = await fetch('http://127.0.0.1:8001/api/ollama/models');
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.detail || 'Could not check Ollama.');
+    if (!result.available) {
+      ollamaStatus.textContent = `${result.detail} OCR-only import still works.`;
+      ollamaStatus.dataset.state = 'info';
+      return;
+    }
+    for (const model of result.models || []) {
+      const option = document.createElement('option');
+      option.value = model;
+      option.textContent = model;
+      ollamaModelSelect.append(option);
+    }
+    ollamaStatus.textContent = result.models?.length
+      ? 'Available models run on this laptop. The source file is processed locally; verify formulas and choices against the page image.'
+      : 'Ollama is running, but no model is installed. In PowerShell run: ollama pull llama3.2:3b';
+    ollamaStatus.dataset.state = result.models?.length ? 'success' : 'info';
+  } catch {
+    ollamaStatus.textContent = 'Could not check local Ollama. Start Ollama, then reopen this importer. OCR-only import still works.';
+    ollamaStatus.dataset.state = 'info';
+  }
+}
+
 function openPdfImporter() {
   document.querySelector('#extract-exam').value = document.querySelector('#exam-select')?.value || 'JEE Main';
   const subject = document.querySelector('#subject-select')?.value || 'Physics';
@@ -1555,6 +1775,7 @@ function openPdfImporter() {
   document.querySelector('#extract-chapter').value = chapter;
   pdfImportModal?.classList.remove('hidden');
   document.querySelector('#extract-file')?.focus();
+  refreshOllamaModels();
   fetch('http://127.0.0.1:8001/health')
     .then(response => { if (!response.ok) throw new Error('service offline'); return response.json(); })
     .then(() => setExtractionStatus('Local extraction service is ready. Choose a PDF or page image to begin.', 'success'))
@@ -1687,12 +1908,15 @@ document.querySelector('#extract-start')?.addEventListener('click', async event 
   if (file.size > 25 * 1024 * 1024) { setExtractionStatus('This file exceeds the 25 MB upload limit.', 'error'); return; }
   const button = event.currentTarget;
   button.disabled = true;
-  setExtractionStatus('Extracting text and page previews on the local service…');
+  setExtractionStatus(ollamaModelSelect?.value
+    ? `Extracting locally and cleaning OCR with ${ollamaModelSelect.value}…`
+    : 'Extracting text and page previews on the local service…');
   const body = new FormData();
   body.append('file', file);
   body.append('exam', document.querySelector('#extract-exam').value);
   body.append('subject', document.querySelector('#extract-subject').value);
   body.append('chapter', document.querySelector('#extract-chapter').value.trim() || 'Unsorted questions');
+  if (ollamaModelSelect?.value) body.append('ollama_model', ollamaModelSelect.value);
   try {
     const response = await fetch('http://127.0.0.1:8001/api/extract', { method: 'POST', body });
     const result = await response.json().catch(() => ({}));
@@ -1743,20 +1967,30 @@ document.querySelector('#extract-download')?.addEventListener('click', () => {
   anchor.click();
   URL.revokeObjectURL(url);
 });
-document.querySelector('#extract-add-selected')?.addEventListener('click', () => {
+document.querySelector('#extract-add-selected')?.addEventListener('click', async () => {
   if (!currentExtraction) return;
   const chosen = [...(extractReviewList?.querySelectorAll('[data-extract-select]:checked') || [])];
-  if (!chosen.length) { setExtractionStatus('Select at least one question to add.', 'error'); return; }
+  const selectedIndexes = new Set(chosen.map(checkbox => Number(checkbox.dataset.extractSelect)));
   const timestamp = Date.now();
   const existingText = new Set(questions.map(question => normalizedQuestionText(question.text)));
-  let added = 0;
-  chosen.forEach((checkbox, index) => {
-    const source = currentExtraction.questions[Number(checkbox.dataset.extractSelect)];
+  const toShare = [];
+  let savedToBank = 0;
+  let addedToPaper = 0;
+  currentExtraction.questions.forEach((source, sourceIndex) => {
     if (!source) return;
     const text = String(source.text || source.question_text || '').trim();
     const textKey = normalizedQuestionText(text);
-    if (!text || existingText.has(textKey)) return;
-    const id = `pdf-${timestamp}-${index}`;
+    if (!text) return;
+    if (existingText.has(textKey)) {
+      const existing = questions.find(question => normalizedQuestionText(question.text) === textKey);
+      if (selectedIndexes.has(sourceIndex) && existing && !selected.has(existing.id)) {
+        selected.add(existing.id);
+        selectedMarks.set(existing.id, Number.parseInt(existing.marks, 10) || 4);
+        addedToPaper += 1;
+      }
+      return;
+    }
+    const id = `pdf-${timestamp}-${sourceIndex}`;
     const questionHtml = formatImportedMathHtml(text, source.subject || document.querySelector('#extract-subject').value);
     const options = (source.options || []).filter(option => String(option.text || '').trim()).map((option, optionIndex) => {
       const optionText = String(option.text || '').trim();
@@ -1792,10 +2026,14 @@ document.querySelector('#extract-add-selected')?.addEventListener('click', () =>
     };
     questions.unshift(imported);
     savedPdfQuestions.unshift(imported);
+    toShare.push({id, exam: imported.exam, subject: imported.subject, chapter: imported.chapter, question: imported});
     existingText.add(textKey);
-    selected.add(id);
-    selectedMarks.set(id, Number.parseInt(imported.marks, 10) || 4);
-    added += 1;
+    savedToBank += 1;
+    if (selectedIndexes.has(sourceIndex)) {
+      selected.add(id);
+      selectedMarks.set(id, Number.parseInt(imported.marks, 10) || 4);
+      addedToPaper += 1;
+    }
   });
   try {
     localStorage.setItem(pdfQuestionStorageKey, JSON.stringify(savedPdfQuestions));
@@ -1803,10 +2041,24 @@ document.querySelector('#extract-add-selected')?.addEventListener('click', () =>
     console.warn('Could not persist all imported PDF questions.', error);
     setExtractionStatus('Added for this session, but browser storage is full. Download the JSON backup before closing this tab.', 'error');
   }
+  let syncMessage = '';
+  if (toShare.length && supabaseClient && isTeacherAccount(currentUser)) {
+    const { error } = await supabaseClient.from('shared_questions').upsert(toShare, {onConflict: 'id'});
+    if (error) {
+      console.error('Questions were saved locally but could not sync to the shared bank.', error);
+      syncMessage = ' Shared-bank sync needs setup; the questions are saved in this browser only.';
+    } else {
+      sharedQuestionBankLoaded = false;
+      try { await loadSharedQuestionBank(); } catch (error) { console.warn('Shared bank was saved but could not refresh.', error); }
+      syncMessage = ` ${toShare.length} new question(s) synced to the shared student bank.`;
+    }
+  } else if (toShare.length) {
+    syncMessage = ' Shared-bank sync is unavailable; questions are saved in this browser only.';
+  }
   saveCurrentPaper();
   render();
   closePdfImporter();
-  toast(added ? `${added} extracted question(s) added to this paper and saved in this browser.` : 'No new questions were added; the selected items were empty or duplicates.');
+  toast(`${savedToBank} new question(s) saved locally; ${addedToPaper} selected for this paper.${syncMessage}`);
 });
 
 document.querySelectorAll('[data-paper-filter]').forEach(button => button.addEventListener('click', () => { paperKindFilter = button.dataset.paperFilter; document.querySelectorAll('[data-paper-filter]').forEach(item => item.classList.toggle('active',item===button)); renderMyPapers(); }));

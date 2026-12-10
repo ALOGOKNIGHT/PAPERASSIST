@@ -40,13 +40,22 @@ PaperCraft remains a static HTML/CSS/JavaScript app. PDF processing runs in a se
 
    Confirm `http://127.0.0.1:8001/health` returns `{"status":"ok",...}`.
 
-5. Start PaperCraft in a second PowerShell window from the project root:
+5. (Optional) Install and start Ollama if you want a local language model to clean up OCR text and organize choices. Install Ollama from [ollama.com](https://ollama.com), open it, then in PowerShell download a small model (the first download needs internet):
+
+   ```powershell
+   ollama pull llama3.2:3b
+   ollama list
+   ```
+
+   Ollama normally starts its local API with the desktop app. If it is not running, use `ollama serve` in another terminal. Reopen **Import from PDF or image** and select the model in **Local Ollama cleanup**. This is optional; leave **OCR only** selected to skip it. Ollama processes the OCR text on this laptop; it does not read the page image directly. The model may still alter formulas or wording, so every edited question remains flagged for review against the source page.
+
+6. Start PaperCraft in a second PowerShell window from the project root:
 
    ```powershell
    py -m http.server 8000
    ```
 
-   Open `http://localhost:8000`, sign in, open a coaching paper's **Add questions** step, and choose **Import from PDF or image**.
+   Open `http://localhost:8000`, sign in as the approved teacher, open a coaching paper's **Add questions** step, and choose **Import from PDF or image**.
 
 ## What it does
 
@@ -54,7 +63,7 @@ PaperCraft remains a static HTML/CSS/JavaScript app. PDF processing runs in a se
 - Uses PyMuPDF text and page coordinates first. Pages with little selectable text or damaged font glyphs use local Pix2Text when installed, with Tesseract as a fallback.
 - Recognizes numbered questions and common A-D or (1)-(4) option labels, keeps section names and source pages, and attempts to match common printed answer-key rows.
 - Shows each extracted item next to its original source page. Question wording, options, section/source, difficulty, and answer can be edited before import.
-- Downloads a review JSON with page previews. Selecting **Add selected to paper** also adds questions to the current paper and keeps them in this browser's local storage.
+- Downloads a review JSON with page previews. **Save all to bank · add selected to paper** stores every reviewed extraction in this browser's question bank and adds only checked questions to the current paper. With the shared-question migration installed, it also publishes those questions to Supabase for student access on other devices.
 
 ## Limits and deployment
 
