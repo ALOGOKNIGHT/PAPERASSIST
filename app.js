@@ -71,10 +71,6 @@ let sharedQuestionBankPromise = null;
 const homePage = document.querySelector('#home-page');
 const studioView = document.querySelector('#studio-view');
 const studentView = document.querySelector('#student-view');
-const authOverlay = document.querySelector('#auth-overlay');
-const authForm = document.querySelector('#auth-form');
-const authMessage = document.querySelector('#auth-message');
-const authSubmit = document.querySelector('#auth-submit');
 let mode = 'coaching';
 let activeWorkflowTab = 'details';
 let activeSchoolStep = 'details';
@@ -85,15 +81,7 @@ const supabaseClient = supabaseReady
   : null;
 const paperCraftApiBase = String(window.PAPERCRAFT_API_BASE || 'http://127.0.0.1:8001').replace(/\/$/, '');
 
-function setAuthMessage(message, state = 'info') {
-  if (!authMessage) return;
-  authMessage.textContent = message;
-  authMessage.dataset.state = state;
-  authMessage.classList.toggle('hidden', !message);
-}
-
-let currentUser = null;
-let authSessionResolved = false;
+const currentUser = {email: 'Local educator', role: 'teacher', local: true};
 let studentSelectedChapter = 'All chapters';
 let studentMockIds = new Set();
 let studentMockTimer = null;
@@ -103,8 +91,7 @@ function isTeacherAccount(user) {
   return user?.role === 'teacher';
 }
 
-function renderSignedInUser(user) {
-  currentUser = user;
+function renderWorkspaceUser(user) {
   const email = user?.email || '';
   const initials = email ? email.split('@')[0].split(/[._-]/).filter(Boolean).slice(0, 2).map(part => part[0]).join('').toUpperCase() : '?';
   const profileName = document.querySelector('#profile-name');
@@ -112,9 +99,9 @@ function renderSignedInUser(user) {
   if (profileName) profileName.textContent = email ? email.split('@')[0] : 'Guest educator';
   if (profileLabel) profileLabel.textContent = email || 'Guest workspace';
   document.querySelectorAll('.profile-avatar,.top-actions .avatar.small').forEach(avatar => { avatar.textContent = initials || '?'; });
-  document.querySelector('#logout-button')?.classList.toggle('hidden', !user);
   window.dispatchEvent(new Event('papercraft-session-ready'));
 }
+renderWorkspaceUser(currentUser);
 
 function navigateView() {
   const route = location.hash.slice(1) || 'home';
@@ -132,15 +119,6 @@ function navigateView() {
   document.body.classList.remove('student-experience');
   const appRoutes = ['studio', 'bank', 'drafts', 'coaching', 'school'];
   const inApp = appRoutes.includes(route);
-  if (inApp && !isTeacherAccount(currentUser)) {
-    // Do not erase a deep link while the backend is still restoring the saved
-    // session. This is especially visible on slower mobile connections.
-    if (!authSessionResolved) return;
-    location.hash = 'home';
-    showAuth('login');
-    if (currentUser) setAuthMessage('This account is not enabled for the teacher workspace.', 'error');
-    return;
-  }
   homePage.classList.toggle('hidden', inApp);
   studioView.classList.toggle('hidden', !inApp);
   if (!inApp) return;
@@ -240,79 +218,6 @@ function navigateView() {
 window.addEventListener('hashchange', navigateView);
 queueMicrotask(navigateView);
 
-function showAuth() {
-  document.querySelector('#auth-title').textContent = 'Teacher sign in';
-  document.querySelector('#auth-description').textContent = 'Use the teacher credentials configured on the backend.';
-  document.querySelector('#auth-submit').innerHTML = 'Sign in <span>→</span>';
-  document.querySelector('#auth-password').autocomplete = 'current-password';
-  document.querySelector('#auth-password').value = '';
-  setAuthMessage('Teacher credentials are checked by the PaperCraft backend.', 'info');
-  authOverlay.classList.remove('hidden');
-  document.body.classList.add('auth-open');
-  document.querySelector('#auth-email').focus();
-}
-document.querySelectorAll('[data-auth]').forEach(button => button.addEventListener('click', showAuth));
-function closeAuth() {
-  authOverlay.classList.add('hidden');
-  document.body.classList.remove('auth-open');
-}
-document.querySelector('.auth-close').addEventListener('click', closeAuth);
-authOverlay.addEventListener('click', event => { if (event.target === authOverlay) closeAuth(); });
-document.addEventListener('keydown', event => { if (event.key === 'Escape' && !authOverlay.classList.contains('hidden')) closeAuth(); });
-authForm.addEventListener('submit', async event => {
-  event.preventDefault();
-  const email = document.querySelector('#auth-email').value.trim();
-  const password = document.querySelector('#auth-password').value;
-  let originalLabel = authSubmit.innerHTML;
-  authSubmit.disabled = true;
-  authSubmit.innerHTML = 'Please wait…';
-  authForm.setAttribute('aria-busy', 'true');
-  setAuthMessage('', 'info');
-  try {
-    const response = await fetch(`${paperCraftApiBase}/api/auth/login`, {
-      method: 'POST', credentials: 'include', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({email, password}),
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.detail || 'Teacher sign-in failed.');
-    renderSignedInUser(result.user);
-    closeAuth();
-    location.hash = 'studio';
-  } catch (error) {
-    const unavailable = error instanceof TypeError;
-    setAuthMessage(unavailable
-      ? 'Could not reach the teacher backend. Start the local service or check the configured API address.'
-      : error.message || 'Teacher sign-in failed. Please try again.', 'error');
-  } finally {
-    authSubmit.disabled = false;
-    authSubmit.innerHTML = originalLabel;
-    authForm.removeAttribute('aria-busy');
-  }
-});
-document.querySelector('#logout-button')?.addEventListener('click', async () => {
-  try {
-    await fetch(`${paperCraftApiBase}/api/auth/logout`, {method: 'POST', credentials: 'include'});
-  } catch (_) {
-    // Clear the local UI even when the backend is offline; the cookie expires on its own.
-  } finally {
-    renderSignedInUser(null);
-    toast('You have signed out.');
-    location.hash = 'home';
-  }
-});
-fetch(`${paperCraftApiBase}/api/auth/session`, {credentials: 'include'})
-  .then(async response => response.ok ? (await response.json()).user : null)
-  .catch(() => null)
-  .then(user => { authSessionResolved = true; renderSignedInUser(user); navigateView(); });
-
-document.querySelectorAll('a[href="#studio"], a[href="#coaching"], a[href="#school"]').forEach(link => {
-  link.addEventListener('click', event => {
-    if (!isTeacherAccount(currentUser)) {
-      event.preventDefault();
-      showAuth('login');
-    }
-  });
-});
 const selected = new Set();
 let activeLevel = 'All';
 let activeType = 'All types';
@@ -2027,7 +1932,7 @@ document.querySelector('#extract-add-selected')?.addEventListener('click', async
     setExtractionStatus('Added for this session, but browser storage is full. Download the JSON backup before closing this tab.', 'error');
   }
   let syncMessage = '';
-  if (toShare.length && isTeacherAccount(currentUser)) {
+  if (toShare.length && isTeacherAccount(currentUser) && !currentUser.local) {
     let syncError = null;
     try {
       const response = await fetch(`${paperCraftApiBase}/api/question-bank`, {
@@ -2045,8 +1950,8 @@ document.querySelector('#extract-add-selected')?.addEventListener('click', async
       try { await loadSharedQuestionBank(); } catch (error) { console.warn('Shared bank was saved but could not refresh.', error); }
       syncMessage = ` ${toShare.length} new question(s) synced to the shared student bank.`;
     }
-  } else if (toShare.length) {
-    syncMessage = ' Shared-bank sync is unavailable; questions are saved in this browser only.';
+  } else if (toShare.length && currentUser.local) {
+    syncMessage = ' Shared-bank publishing is disabled without teacher sign-in; these questions are saved in this browser.';
   }
   saveCurrentPaper();
   render();

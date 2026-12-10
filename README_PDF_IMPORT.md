@@ -57,7 +57,7 @@ PaperCraft remains a static HTML/CSS/JavaScript app. PDF processing runs in a se
    py -m http.server 8000
    ```
 
-   Open `http://localhost:8000`, sign in with the backend-configured teacher account, open a coaching paper's **Add questions** step, and choose **Import from PDF or image**.
+   Open `http://localhost:8000`, open the teacher workspace, start a coaching paper, and choose **Import from PDF or image**.
 
 ## What it does
 
@@ -65,7 +65,7 @@ PaperCraft remains a static HTML/CSS/JavaScript app. PDF processing runs in a se
 - Uses PyMuPDF text and page coordinates first. Pages with little selectable text or damaged font glyphs use local Pix2Text when installed, with Tesseract as a fallback.
 - Recognizes numbered questions and common A-D or (1)-(4) option labels, keeps section names and source pages, and attempts to match common printed answer-key rows.
 - Shows each extracted item next to its original source page. Question wording, options, section/source, difficulty, and answer can be edited before import.
-- Downloads a review JSON with page previews. **Save all to bank · add selected to paper** stores every reviewed extraction in this browser's question bank and adds only checked questions to the current paper. With the shared-question migration installed and the Supabase service-role key configured on the API, it also publishes those questions to Supabase for student access on other devices.
+- Downloads a review JSON with page previews. **Save all to bank · add selected to paper** stores every reviewed extraction in this browser's question bank and adds only checked questions to the current paper. With the login UI removed, imported questions are saved locally and are not published to the shared Supabase bank.
 
 ## Limits and deployment
 
